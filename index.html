@@ -5,51 +5,101 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://waxxfcvqbiboddeazrzu.supabase.co; base-uri 'none'; form-action 'none'">
-  <title>AV.AOL secure sign-in check</title>
+  <title>AV.AOL secure publishing check</title>
   <style>
-    body{font:16px system-ui,sans-serif;max-width:620px;margin:12vh auto;padding:24px;color:#17212b;background:#f7f8fa}
+    body{font:16px system-ui,sans-serif;max-width:680px;margin:8vh auto;padding:24px;color:#17212b;background:#f7f8fa}
     main{background:white;border:1px solid #e5e7eb;border-radius:14px;padding:28px}
     h1{font-size:22px}
     #status{padding:14px;border-radius:8px;background:#f1f5f9;white-space:pre-wrap;overflow-wrap:anywhere}
+    button{font:inherit;font-weight:600;padding:12px 18px;border:0;border-radius:8px;background:#166534;color:white;cursor:pointer;margin:8px 8px 8px 0}
+    button:disabled{opacity:.45;cursor:not-allowed}
     small{color:#64748b}
+    .note{font-size:14px;color:#475569}
   </style>
 </head>
 <body>
   <main>
-    <h1>AV.AOL secure sign-in check</h1>
+    <h1>AV.AOL secure publishing check</h1>
     <p id="status" role="status" aria-live="polite">Checking your sign-in…</p>
-    <small>This page sends your session directly to the protected @av.aol verification function. It does not store or display your access token.</small>
+    <p class="note">This page verifies the signed-in owner and can prepare the six-slide carousel container. It cannot publish a post. Your session token stays in memory and is never displayed or stored.</p>
+    <button id="prepare" disabled>Prepare six-slide carousel</button>
+    <button id="check" disabled>Check Meta processing status</button>
+    <p id="result" class="note"></p>
+    <small>Only the authenticated @av.aol owner can use this page. Preparing a container does not publish it.</small>
   </main>
   <script>
   (async () => {
     const status = document.getElementById("status");
+    const result = document.getElementById("result");
+    const prepareButton = document.getElementById("prepare");
+    const checkButton = document.getElementById("check");
     const params = new URLSearchParams(window.location.hash.slice(1));
     const accessToken = params.get("access_token");
     const authError = params.get("error_description") || params.get("error");
-    // Remove the short-lived credential from the address bar before making any request.
     window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
-    if (authError) {
-      status.textContent = "Sign-in was not completed: " + authError;
-      return;
-    }
+    if (authError) { status.textContent = "Sign-in was not completed: " + authError; return; }
     if (!accessToken) {
-      status.textContent = "No sign-in token was received. Request a fresh magic link and open it in this browser.";
+      status.textContent = "No sign-in token was received. Request a fresh magic link using the same secure sign-in process used for the previous @av.aol verification, then open it in this browser.";
       return;
     }
-    try {
+
+    const api = async (body) => {
       const response = await fetch("https://waxxfcvqbiboddeazrzu.supabase.co/functions/v1/instagram-publish", {
         method: "POST",
         headers: { "content-type": "application/json", "authorization": "Bearer " + accessToken },
-        body: JSON.stringify({ action: "account" })
+        body: JSON.stringify(body)
       });
-      const result = await response.json();
-      if (response.ok && result.ok && result.account && result.account.username === "av.aol") {
-        status.textContent = "SUCCESS — authenticated owner verified. Connected Instagram account: @av.aol. No post was published.";
-      } else {
-        status.textContent = "Verification did not pass (HTTP " + response.status + "): " + (result.error || "Unexpected response") + ". No post was published.";
-      }
-    } catch (_) {
-      status.textContent = "Could not reach the verification service. No post was published.";
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || ("Request failed (HTTP " + response.status + ")"));
+      return data;
+    };
+
+    let creationId = null;
+    try {
+      const verified = await api({ action: "account" });
+      if (!verified.account || verified.account.username !== "av.aol") throw new Error("The authenticated account is not @av.aol.");
+      status.textContent = "SUCCESS — authenticated owner verified for @av.aol. No post has been published.";
+      prepareButton.disabled = false;
+      prepareButton.addEventListener("click", async () => {
+        prepareButton.disabled = true;
+        checkButton.disabled = true;
+        status.textContent = "Preparing six JPEG carousel items with Meta…";
+        result.textContent = "";
+        const base = "https://waxxfcvqbiboddeazrzu.supabase.co/storage/v1/object/public/aol-instagram-media/carousel-jpeg/";
+        const files = [
+          "Thoughts%20Are%20Human.jpg",
+          "No%20Need%20to%20Fight.jpg",
+          "Save%20for%20Later.jpg",
+          "Begin%20Again.jpg",
+          "A%20Gentle%20Hook.jpg",
+          "Gently%20Return.jpg"
+        ];
+        const caption = "A busy mind doesn’t mean you’re bad at meditation. Thoughts will come. That’s part of being human. The practice isn’t to fight every thought. When you notice your mind has wandered, gently return to your meditation technique. No judgment. No scorecard. Just begin again.\n\nBased on Art of Living’s meditation guidance for beginners.\n\nSave this for a moment when you want to revisit it.";
+        try {
+          const prepared = await api({ action: "prepare_carousel", images: files.map(file => base + file), caption });
+          creationId = prepared.creation_id;
+          result.textContent = "Meta container ID: " + creationId + " · Carousel items: " + prepared.child_count;
+          status.textContent = "Carousel container created. Nothing has been published.";
+          checkButton.disabled = false;
+        } catch (error) {
+          status.textContent = "Carousel preparation failed: " + error.message + ". Nothing was published.";
+          prepareButton.disabled = false;
+        }
+      });
+      checkButton.addEventListener("click", async () => {
+        if (!creationId) return;
+        checkButton.disabled = true;
+        status.textContent = "Checking Meta processing status…";
+        try {
+          const checked = await api({ action: "container_status", creation_id: creationId });
+          status.textContent = "Meta status: " + (checked.container?.status_code || checked.container?.status || "Unknown") + ". Nothing has been published.";
+          result.textContent = "Container ID: " + creationId;
+        } catch (error) {
+          status.textContent = "Status check failed: " + error.message + ". Nothing was published.";
+        } finally { checkButton.disabled = false; }
+      });
+    } catch (error) {
+      status.textContent = "Verification did not pass: " + error.message + ". No post was published.";
     }
   })();
   </script>
